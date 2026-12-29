@@ -1,0 +1,72 @@
+name: Kalut Linux cask checks
+on:
+  push:
+    branches: [test-kalut-linux]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      HOMEBREW_NO_ANALYTICS: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_FROM_API: 1
+      HOMEBREW_DEVELOPER: 1
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: kalut-linux
+          persist-credentials: false
+      - name: Load the proposed catalog on a clean runner
+        run: |
+          echo /home/linuxbrew/.linuxbrew/bin >> "$GITHUB_PATH"
+          export PATH="/home/linuxbrew/.linuxbrew/bin:$PATH"
+          brew --version
+          brew tap
+          git log -1 --format='%H %s'
+          target="$(brew --repository)/Library/Taps/homebrew/homebrew-cask"
+          if [[ ! -d "$target/.git" ]]; then
+            git clone --quiet --depth=1 --branch main https://github.com/Homebrew/homebrew-cask.git "$target"
+          fi
+          test ! -f "$target/Casks/k/kalut.rb"
+          cp Casks/k/kalut.rb "$target/Casks/k/"
+          echo "TEST_TAP=$target" >> "$GITHUB_ENV"
+          brew info --cask kalut
+      - name: Check style
+        run: |
+          brew style --fix kalut
+          cmp Casks/k/kalut.rb "$TEST_TAP/Casks/k/kalut.rb"
+      - name: Verify Linux version discovery
+        if: always()
+        run: |
+          brew livecheck --cask --debug kalut
+          brew livecheck --cask --json kalut | jq -e '.[0].version | .latest == .current and .latest == "1.0.10"'
+      - name: Test short installation, startup and removal
+        if: always()
+        run: |
+          brew install --cask kalut
+          image="$HOME/Applications/Kalut.AppImage"
+          test -x "$image"
+          grep -F 'Kalut.AppImage' "$HOME/.local/share/applications/kalut.desktop"
+          sha256sum "$image"
+          status=0
+          SKIKO_RENDER_API=SOFTWARE timeout 15s xvfb-run -a "$image" --appimage-extract-and-run > "$RUNNER_TEMP/startup.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/startup.log"
+          test "$status" = 124
+          if grep -Eq 'RenderException|Exception in thread|UnsatisfiedLinkError' "$RUNNER_TEMP/startup.log"; then exit 1; fi
+          if test -d "$HOME/.local/share/kalut"; then echo 'Confirmed app-specific data directory'; fi
+          brew uninstall --cask kalut
+          test ! -e "$image"
+          test ! -e "$HOME/.local/share/applications/kalut.desktop"
+      - name: Online audit
+        if: always()
+        env:
+          HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
+        run: brew audit --cask --online kalut
+      - name: New cask audit
+        if: always()
+        env:
+          HOMEBREW_GITHUB_API_TOKEN: ${{ github.token }}
+        run: brew audit --cask --new kalut
